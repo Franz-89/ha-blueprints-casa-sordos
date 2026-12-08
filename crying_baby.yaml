@@ -1,85 +1,266 @@
 blueprint:
-  name: "Bebé (actividad en cuna)"
-  description: "Detecta movimiento durante màs de 2 segundos en la habitación del bebé y avisa: Notificación + Parpadeo VIOLETA. Antes de las 20:00 parpadea 30s. De 20:00 a 09:00 parpadea 1 minuto."
+  name: "Bebé (movimiento en la cuna)"
+  description: >-
+    Detecta **MOVIMIENTO** junto a la cuna con un sensor de movimiento o presencia (no detecta
+    sonido ni llanto) y avisa: hace parpadear las luces en **VIOLETA** y envía un aviso al móvil.
+    De día parpadea 30 s al 100 % y de noche 60 s al 60 % (configurable). Después restaura las
+    luces y espera unos minutos para no repetir el aviso.
+
+    **Dispositivo necesario:** sensor de movimiento o presencia Zigbee apuntando a la cuna
+    (por ejemplo Aqara P1 RTCGQ14LM en ZHA). Muchos sensores avisan al instante y en ZHA no
+    siempre se puede cambiar su intervalo de detección.
   domain: automation
+  author: Casa Sordos
+  source_url: https://github.com/Franz-89/casa-sordos/blob/main/blueprints/crying_baby.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+
   input:
-    motion_sensor:
-      name: "Sensor de movimiento"
-      selector:
-        entity:
-          domain: binary_sensor
-    lights:
-      name: "Luces afectadas"
-      selector:
-        target:
-          entity:
-            domain: light
-    notify_actions:
-      name: "Enviar notificación al móvil (puedes añadir varios)"
-      description: "Busca 'mobile_' en la barra de busqueda y selecciona un mòvil"
-      selector:
-        action: {}
-      default: []
+    sensor_section:
+      name: "Sensor"
+      icon: mdi:baby-face-outline
+      input:
+        motion_sensors:
+          name: "Sensor de movimiento / presencia"
+          description: "Sensor colocado junto a la cuna (detecta movimiento, no sonido)."
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+                  device_class: occupancy
+                - domain: binary_sensor
+                  device_class: motion
+        motion_seconds:
+          name: "Segundos en movimiento antes de avisar"
+          description: "Tiempo que debe mantenerse el movimiento antes de avisar. 0 = al instante."
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 30
+              step: 1
+              unit_of_measurement: "s"
+              mode: box
+        cooldown_minutes:
+          name: "No repetir durante (minutos)"
+          description: "Pausa tras cada aviso para que las luces no parpadeen sin parar si el bebé sigue moviéndose."
+          default: 2
+          selector:
+            number:
+              min: 0
+              max: 30
+              step: 1
+              unit_of_measurement: "min"
+              mode: box
 
-mode: restart
+    lights_section:
+      name: "Luces"
+      icon: mdi:lightbulb-group
+      input:
+        lights:
+          name: "Luces de aviso"
+          description: "Bombillas o tiras de luz que parpadearán en violeta."
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: light
+        alert_color:
+          name: "Color de la luz"
+          description: "Color del aviso (por defecto violeta, código de color Casa Sordos)."
+          default: [150, 0, 255]
+          selector:
+            color_rgb: {}
+        day_brightness:
+          name: "Brillo de día (%)"
+          description: "Intensidad de las luces durante el día."
+          default: 100
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        day_flash_duration:
+          name: "Duración del parpadeo de día (segundos)"
+          description: "Cuántos segundos parpadearán las luces de día."
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 300
+              step: 1
+              unit_of_measurement: "s"
+              mode: box
+        night_start:
+          name: "Inicio de la noche"
+          description: "Hora a partir de la cual se usan el brillo y la duración de noche."
+          default: "20:00:00"
+          selector:
+            time: {}
+        night_end:
+          name: "Fin de la noche"
+          description: "Hora a la que termina el horario de noche."
+          default: "09:00:00"
+          selector:
+            time: {}
+        night_brightness:
+          name: "Brillo de noche (%)"
+          description: "Intensidad de las luces de noche (más suave)."
+          default: 60
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        night_flash_duration:
+          name: "Duración del parpadeo de noche (segundos)"
+          description: "Cuántos segundos parpadearán las luces de noche."
+          default: 60
+          selector:
+            number:
+              min: 5
+              max: 300
+              step: 1
+              unit_of_measurement: "s"
+              mode: box
 
-trigger:
-  - platform: state
-    entity_id: !input motion_sensor
+    notifications_section:
+      name: "Avisos al móvil"
+      icon: mdi:cellphone-message
+      collapsed: true
+      input:
+        notify_devices:
+          name: "Móviles que recibirán el aviso"
+          description: >-
+            Móviles que recibirán el aviso (necesitan la app Home Assistant). El aviso se envía
+            con el nombre del dispositivo en Home Assistant (`notify.mobile_app_<nombre>`); si
+            no llega, comprueba ese nombre en Ajustes > Dispositivos y servicios > Mobile App.
+          default: []
+          selector:
+            device:
+              filter:
+                - integration: mobile_app
+              multiple: true
+        critical:
+          name: "Aviso crítico (salta el modo silencio/No molestar)"
+          description: "Actívalo si quieres que el aviso llegue aunque el móvil esté en silencio o en No molestar."
+          default: false
+          selector:
+            boolean: {}
+        notify_title:
+          name: "Título del aviso"
+          description: "Título que aparecerá en la notificación del móvil."
+          default: "👶 Movimiento en la cuna"
+          selector:
+            text: {}
+        notify_message:
+          name: "Mensaje del aviso"
+          description: "Texto que aparecerá en la notificación del móvil."
+          default: "Se ha detectado movimiento en la cuna del bebé"
+          selector:
+            text: {}
+        extra_actions:
+          name: "Acciones extra (opcional, para usuarios avanzados)"
+          description: "Acciones adicionales que se ejecutarán a la vez que el aviso."
+          default: []
+          selector:
+            action: {}
+
+# Single mode + final delay = cooldown without leaving lights stuck
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input motion_sensors
     to: "on"
     for:
-      seconds: 2
+      seconds: !input motion_seconds
 
-action:
-  # Immediate notification
-  - !input notify_actions
+variables:
+  critical: !input critical
+  notify_title: !input notify_title
+  notify_message: !input notify_message
+  alert_color: !input alert_color
+  night_start: !input night_start
+  night_end: !input night_end
+  day_brightness: !input day_brightness
+  night_brightness: !input night_brightness
+  day_flash_duration: !input day_flash_duration
+  night_flash_duration: !input night_flash_duration
+  now_time: "{{ now().strftime('%H:%M:%S') }}"
+  # Works for overnight windows (20:00 -> 09:00) and same-day windows
+  is_night: >-
+    {{ (night_start <= now_time < night_end) if night_start <= night_end
+       else (now_time >= night_start or now_time < night_end) }}
+  flash_duration: "{{ night_flash_duration if is_night else day_flash_duration }}"
+  brightness: "{{ night_brightness if is_night else day_brightness }}"
+  # One snapshot scene per automation, re-created before every alert
+  scene_id: "casa_sordos_{{ this.entity_id | replace('automation.', '') }}"
+  # Push options: critical bypasses silent/Do Not Disturb (iOS critical alert, Android alarm channel)
+  notify_data: >-
+    {{ {'priority': 'high', 'ttl': 0, 'channel': 'alarm_stream',
+        'push': {'interruption-level': 'critical',
+                 'sound': {'name': 'default', 'critical': 1, 'volume': 0}}}
+       if critical else
+       {'priority': 'high', 'ttl': 0, 'channel': 'casa_sordos_avisos',
+        'push': {'interruption-level': 'time-sensitive'}} }}
 
-  # Purple blinking: 30s before 20:00, 1 min from 20:00 to 09:00
-  - choose:
-      - conditions:
-          - condition: time
-            after: "20:00:00"
-            before: "09:00:00"
-        sequence:
-          # 1 minute = 60 cycles (0.5s ON + 0.5s OFF)
-          - repeat:
-              count: 60
-              sequence:
-                - service: light.turn_on
-                  target: !input lights
-                  data:
-                    rgb_color: [128, 0, 255]  # Purple
-                    brightness_pct: 100
-                - delay:
-                    milliseconds: 500
-                - service: light.turn_off
-                  target: !input lights
-                - delay:
-                    milliseconds: 500
-    default:
-      # Before 20:00 (and after 09:00) = 30 seconds
-      - repeat:
-          count: 30
-          sequence:
-            - service: light.turn_on
-              target: !input lights
-              data:
-                rgb_color: [128, 0, 255]  # Purple
-                brightness_pct: 100
-            - delay:
-                milliseconds: 500
-            - service: light.turn_off
-              target: !input lights
-            - delay:
-                milliseconds: 500
-
-  # Reset lights
-  - service: light.turn_on
-    target: !input lights
+actions:
+  - alias: "Guardar el estado de las luces"
+    action: scene.create
     data:
-      kelvin: 2700
-      brightness_pct: 100
-  - delay:
-      seconds: 1
-  - service: light.turn_off
-    target: !input lights
+      scene_id: "{{ scene_id }}"
+      snapshot_entities: !input lights
+    continue_on_error: true
+  - alias: "Avisar"
+    parallel:
+      - alias: "Aviso al móvil"
+        sequence:
+          - repeat:
+              for_each: !input notify_devices
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ notify_title }}"
+                    message: "{{ notify_message }}"
+                    data: "{{ notify_data }}"
+          - sequence: !input extra_actions
+      - alias: "Parpadeo de las luces"
+        repeat:
+          count: "{{ flash_duration | int(30) }}"
+          sequence:
+            - action: light.turn_on
+              target:
+                entity_id: !input lights
+              data:
+                rgb_color: "{{ alert_color }}"
+                brightness_pct: "{{ brightness | int(100) }}"
+                transition: 0
+              continue_on_error: true
+            - delay:
+                milliseconds: 500
+            - action: light.turn_off
+              target:
+                entity_id: !input lights
+              data:
+                transition: 0
+              continue_on_error: true
+            - delay:
+                milliseconds: 500
+  - alias: "Restaurar las luces"
+    action: scene.turn_on
+    target:
+      entity_id: "scene.{{ scene_id }}"
+    data:
+      transition: 0
+    continue_on_error: true
+  - alias: "Pausa antes de volver a avisar"
+    delay:
+      minutes: !input cooldown_minutes

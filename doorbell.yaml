@@ -1,62 +1,227 @@
 blueprint:
   name: "Timbre"
-  description: "Cuando tocan el timbre: Notificación + Parpadeo blanco cálido 30s"
+  description: >-
+    Cuando alguien toca el timbre: hace parpadear las luces en **AMARILLO** durante 30 segundos
+    (configurable), envía un aviso al móvil y restaura las luces. Ignora nuevas pulsaciones
+    mientras dura el parpadeo.
+
+    **Dispositivo necesario:** botón inalámbrico Aqara WXKG11LM con ZHA (elígelo como dispositivo,
+    porque sus pulsaciones no crean ninguna entidad) y/o cualquier entidad de timbre
+    (`binary_sensor`, `event`, `button` o `input_button`). Rellena al menos una de las dos opciones.
   domain: automation
+  author: Casa Sordos
+  source_url: https://github.com/Franz-89/casa-sordos/blob/main/blueprints/doorbell.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+
   input:
-    trigger_entity:
-      name: "Sensor del timbre"
-      selector:
-        entity: {}
-    lights:
-      name: "Luces afectadas"
-      selector:
-        target:
-          entity:
-            domain: light
-    notify_actions:
-      name: "Enviar notificación al móvil (puedes añadir varios)"
-      description: "Busca 'mobile_' en la barra de busqueda y selecciona un mòvil"
-      selector:
-        action: {}
-      default: []
+    sensor_section:
+      name: "Sensor"
+      icon: mdi:bell-ring
+      input:
+        button_device:
+          name: "Botón Zigbee (ZHA, opcional)"
+          description: "Botón Aqara WXKG11LM u otro botón de ZHA. Déjalo vacío si usas solo una entidad."
+          default: ""
+          selector:
+            device:
+              filter:
+                - integration: zha
+        trigger_entities:
+          name: "Entidades del timbre (opcional)"
+          description: "Alternativa al botón ZHA: sensores binarios, eventos o botones que representen el timbre."
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+                - domain: event
+                - domain: input_button
+                - domain: button
 
-mode: restart
+    lights_section:
+      name: "Luces"
+      icon: mdi:lightbulb-group
+      input:
+        lights:
+          name: "Luces de aviso"
+          description: "Bombillas o tiras de luz que parpadearán al sonar el timbre."
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: light
+        alert_color:
+          name: "Color de la luz"
+          description: "Color del aviso (por defecto amarillo, código de color Casa Sordos)."
+          default: [255, 190, 0]
+          selector:
+            color_rgb: {}
+        brightness:
+          name: "Brillo (%)"
+          description: "Intensidad de las luces durante el aviso."
+          default: 100
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        flash_duration:
+          name: "Duración del parpadeo (segundos)"
+          description: "Cuántos segundos parpadearán las luces (también es el tiempo mínimo entre avisos)."
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 300
+              step: 1
+              unit_of_measurement: "s"
+              mode: box
 
-trigger:
-  - platform: state
-    entity_id: !input trigger_entity
+    notifications_section:
+      name: "Avisos al móvil"
+      icon: mdi:cellphone-message
+      collapsed: true
+      input:
+        notify_devices:
+          name: "Móviles que recibirán el aviso"
+          description: >-
+            Móviles que recibirán el aviso (necesitan la app Home Assistant). El aviso se envía
+            con el nombre del dispositivo en Home Assistant (`notify.mobile_app_<nombre>`); si
+            no llega, comprueba ese nombre en Ajustes > Dispositivos y servicios > Mobile App.
+          default: []
+          selector:
+            device:
+              filter:
+                - integration: mobile_app
+              multiple: true
+        critical:
+          name: "Aviso crítico (salta el modo silencio/No molestar)"
+          description: "Actívalo si quieres que el aviso llegue aunque el móvil esté en silencio o en No molestar."
+          default: false
+          selector:
+            boolean: {}
+        notify_title:
+          name: "Título del aviso"
+          description: "Título que aparecerá en la notificación del móvil."
+          default: "🔔 Timbre"
+          selector:
+            text: {}
+        notify_message:
+          name: "Mensaje del aviso"
+          description: "Texto que aparecerá en la notificación del móvil."
+          default: "Están llamando a la puerta"
+          selector:
+            text: {}
+        extra_actions:
+          name: "Acciones extra (opcional, para usuarios avanzados)"
+          description: "Acciones adicionales que se ejecutarán a la vez que el aviso."
+          default: []
+          selector:
+            action: {}
 
-condition:
-  - condition: template
-    value_template: "{{ trigger.to_state.state != trigger.from_state.state }}"
+# Single mode: new rings are ignored while the alert is running (built-in cooldown)
+mode: single
+max_exceeded: silent
 
-action:
-  # Immediate notification
-  - !input notify_actions
+triggers:
+  # Aqara WXKG11LM in ZHA only emits zha_event (no entity changes on a press)
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input button_device
+    id: zha
+  # Optional entity doorbells (an empty list is valid and never fires)
+  - trigger: state
+    entity_id: !input trigger_entities
+    not_from: unavailable
+    id: entity
 
-  # Flashing warm white light 30s
-  - repeat:
-      count: 30
-      sequence:
-        - service: light.turn_on
-          target: !input lights
-          data:
-            kelvin: 2700
-            brightness_pct: 100
-        - delay:
-            milliseconds: 500
-        - service: light.turn_off
-          target: !input lights
-        - delay:
-            milliseconds: 500
+conditions:
+  - alias: "Solo pulsaciones reales"
+    condition: template
+    value_template: >-
+      {% if trigger.id == 'zha' %}
+        {% set cmd = trigger.event.data.command | default('', true) | string | lower %}
+        {% if cmd == 'attribute_updated' %}
+          {{ (trigger.event.data.args.value | default(0)) | int(0) > 0 }}
+        {% else %}
+          {{ cmd not in ['', 'checkin'] and 'release' not in cmd }}
+        {% endif %}
+      {% else %}
+        {{ trigger.to_state.state not in ['off', 'unavailable', 'unknown']
+           and (trigger.from_state is none
+                or trigger.from_state.state != trigger.to_state.state) }}
+      {% endif %}
 
-  # Reset lights
-  - service: light.turn_on
-    target: !input lights
+variables:
+  critical: !input critical
+  notify_title: !input notify_title
+  notify_message: !input notify_message
+  alert_color: !input alert_color
+  brightness: !input brightness
+  flash_duration: !input flash_duration
+  # One snapshot scene per automation, re-created before every alert
+  scene_id: "casa_sordos_{{ this.entity_id | replace('automation.', '') }}"
+  # Push options: critical bypasses silent/Do Not Disturb (iOS critical alert, Android alarm channel)
+  notify_data: >-
+    {{ {'priority': 'high', 'ttl': 0, 'channel': 'alarm_stream',
+        'push': {'interruption-level': 'critical',
+                 'sound': {'name': 'default', 'critical': 1, 'volume': 0}}}
+       if critical else
+       {'priority': 'high', 'ttl': 0, 'channel': 'casa_sordos_avisos',
+        'push': {'interruption-level': 'time-sensitive'}} }}
+
+actions:
+  - alias: "Guardar el estado de las luces"
+    action: scene.create
     data:
-      kelvin: 2700
-      brightness_pct: 100
-  - delay:
-      seconds: 1
-  - service: light.turn_off
-    target: !input lights
+      scene_id: "{{ scene_id }}"
+      snapshot_entities: !input lights
+    continue_on_error: true
+  - alias: "Avisar"
+    parallel:
+      - alias: "Aviso al móvil"
+        sequence:
+          - repeat:
+              for_each: !input notify_devices
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: "{{ notify_title }}"
+                    message: "{{ notify_message }}"
+                    data: "{{ notify_data }}"
+          - sequence: !input extra_actions
+      - alias: "Parpadeo de las luces"
+        repeat:
+          count: "{{ flash_duration | int(30) }}"
+          sequence:
+            - action: light.turn_on
+              target:
+                entity_id: !input lights
+              data:
+                rgb_color: "{{ alert_color }}"
+                brightness_pct: "{{ brightness | int(100) }}"
+                transition: 0
+              continue_on_error: true
+            - delay:
+                milliseconds: 500
+            - action: light.turn_off
+              target:
+                entity_id: !input lights
+              data:
+                transition: 0
+              continue_on_error: true
+            - delay:
+                milliseconds: 500
+  - alias: "Restaurar las luces"
+    action: scene.turn_on
+    target:
+      entity_id: "scene.{{ scene_id }}"
+    data:
+      transition: 0
+    continue_on_error: true
